@@ -1,0 +1,39 @@
+[project]
+name = "vggtmu"
+version = "1.0.0"
+description = "VGGT-μ: lightweight relative pose regression at scale."
+readme = "README.md"
+authors = [
+    { name = "Ludvig Dillén", email = "ludvig.dillen@math.lth.se" },
+    { name = "David Nordström", email = "davnords@chalmers.se" },
+]
+license = "MIT"
+requires-python = ">=3.10"
+dependencies = [
+    "numpy",
+    "pillow",
+    "scipy",
+    "torch>=2.2",
+]
+
+[project.optional-dependencies]
+eval = ["torchvision", "tqdm", "tyro"]
+sfm = ["numpy>=2", "pycolmap==4.1.1", "tyro"]  # the COLMAP version of the paper's results; x86-64 wheels only
+odometry = ["gtsam==4.3a0", "tyro"]  # 4.3a0 is the first GTSAM with NumPy 2 wheels
+train = ["torchvision", "tyro"]
+dev = ["pytest", "ruff"]
+
+[project.urls]
+Homepage = "https://www.davnords.com/vggt-mu"
+Repository = "https://github.com/davnords/VGGT-Mu"
+Paper = "https://arxiv.org/abs/2604.04931"
+
+[build-system]
+requires = ["uv_build>=0.8.15,<0.9.0"]
+build-backend = "uv_build"
+
+[tool.uv.build-backend]
+module-name = "vggtmu"
+
+[tool.ruff]
+line-length = 140
