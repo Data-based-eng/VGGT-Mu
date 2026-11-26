@@ -108,6 +108,9 @@ The released model was trained the same way on a mix of 19 datasets, which this 
 ## Pretrained Weights
 The weights download when the model is created. Direct link: [vggtmu.pt](https://github.com/davnords/storage/releases/download/vggtmu-v1.0/vggtmu.pt).
 
+## Checklist
+- [ ] Publish a depth head.
+
 ## Citation
 ```bibtex
 @article{dillen2026vggtmu,
