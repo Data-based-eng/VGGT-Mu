@@ -113,11 +113,14 @@ The weights download when the model is created. Direct link: [vggtmu.pt](https:/
 
 ## Citation
 ```bibtex
-@article{dillen2026vggtmu,
-  title   = {{VGGT-$\mu$}: Lightweight Relative Pose Regression at Scale},
-  author  = {Dill{\'e}n, Ludvig and Nordstr{\"o}m, David and Zhang, Xinyue and Lochman, Yaroslava and Heikkil{\"a}, Janne and Kahl, Fredrik and Larsson, Viktor},
-  journal = {arXiv preprint arXiv:2604.04931},
-  year    = {2026}
+@misc{dillen2026vggtmu,
+      title={VGGT-$\mu$: Lightweight Relative Pose Regression at Scale},
+      author={Ludvig Dillén and David Nordström and Xinyue Zhang and Yaroslava Lochman and Janne Heikkilä and Fredrik Kahl and Viktor Larsson},
+      year={2026},
+      eprint={2611.36151},
+      archivePrefix={arXiv},
+      primaryClass={cs.CV},
+      url={https://arxiv.org/abs/2611.36151},
 }
 ```
 
