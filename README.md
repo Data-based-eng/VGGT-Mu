@@ -39,7 +39,7 @@ for image in load_images(video_frames):  # one at a time works too
 poses = vo.finish()  # (N, 4, 4) camera-to-world, in metres
 ```
 
-For a sparse reconstruction, `reconstruct` refines VGGT-μ's cameras with [LoMa](https://github.com/davnords/LoMa) matches by rounds of triangulation and bundle adjustment. This is the method of [Keystone](https://github.com/sithu31296/keystone) ([Aung et al., *Proper Refinement Matters More Than Accurate SfM Initialization*](https://arxiv.org/abs/2611.39121)), reimplemented in PyTorch so that every step runs on the GPU; please cite Keystone if you use it (`pip install vggtmu[reconstruction]`):
+For a sparse reconstruction, `reconstruct` refines VGGT-μ's cameras with [LoMa](https://github.com/davnords/LoMa) matches by rounds of triangulation and bundle adjustment. This is the method of [Keystone](https://github.com/sithu31296/keystone) ([Aung et al., *Proper Refinement Matters More Than Accurate SfM Initialization*](https://arxiv.org/abs/2611.39121)), reimplemented in PyTorch so that every step runs on the GPU. Please cite Keystone if you use it (`pip install vggtmu[reconstruction]`):
 ```python
 from vggtmu.reconstruction import reconstruct
 
@@ -48,7 +48,7 @@ rec.extrinsics, rec.intrinsics   # (N, 3, 4) camera-from-world in metres, (N, 3,
 rec.points, rec.colors           # (P, 3) and (P, 3) uint8
 rec.save("sparse")               # COLMAP model, e.g. for Gaussian splatting
 ```
-`uv run --extra reconstruction demo.py <folder> --reconstruct sparse` does the same for a folder of images. Each image is matched with the 20 images closest to it by VGGT-μ's cameras (`pairs="retrieval"` uses [MegaLoc](https://github.com/gmberton/MegaLoc), `pairs="exhaustive"` all pairs). Images of one size share a camera; pass `shared_camera=False` for photos from different cameras. `num_keypoints=2048` halves the matching time at a small cost in accuracy.
+`uv run --extra reconstruction demo.py <folder> --reconstruct sparse` does the same for a folder of images. Each image is matched with the 20 images closest to it by VGGT-μ's cameras (`pairs="retrieval"` uses [MegaLoc](https://github.com/gmberton/MegaLoc), `pairs="exhaustive"` all pairs). Images of one size share a camera, and `shared_camera=False` gives every image its own, for photos from different cameras. `num_keypoints=2048` halves the matching time at a small cost in accuracy.
 
 <details>
 <summary>Differences from Keystone</summary>
@@ -152,7 +152,7 @@ The weights download when the model is created. Direct link: [vggtmu.pt](https:/
 }
 ```
 
-The reconstruction reimplements Keystone; if you use it, please also cite
+The reconstruction reimplements Keystone. If you use it, please also cite
 ```bibtex
 @article{aung2026keystone,
   title   = {Keystone: Proper Refinement Matters More Than Accurate SfM Initialization},
