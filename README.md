@@ -39,6 +39,17 @@ for image in load_images(video_frames):  # one at a time works too
 poses = vo.finish()  # (N, 4, 4) camera-to-world, in metres
 ```
 
+For a sparse reconstruction, `reconstruct` refines VGGT-μ's cameras with [LoMa](https://github.com/davnords/LoMa) matches by rounds of triangulation and bundle adjustment, following [Keystone](https://github.com/sithu31296/keystone), with every step on the GPU (`pip install vggtmu[reconstruction]`):
+```python
+from vggtmu.reconstruction import reconstruct
+
+rec = reconstruct(model, paths)  # image files
+rec.extrinsics, rec.intrinsics   # (N, 3, 4) camera-from-world in metres, (N, 3, 3) in pixels of the original images
+rec.points, rec.colors           # (P, 3) and (P, 3) uint8
+rec.save("sparse")               # COLMAP model, e.g. for Gaussian splatting
+```
+`uv run --extra reconstruction demo.py <folder> --reconstruct sparse` does the same for a folder of images. Each image is matched with the 20 images closest to it by VGGT-μ's cameras (`pairs="retrieval"` uses [MegaLoc](https://github.com/gmberton/MegaLoc), `pairs="exhaustive"` all pairs). Images of one size share a camera; pass `shared_camera=False` for photos from different cameras. `num_keypoints=2048` halves the matching time at a small cost in accuracy.
+
 ## Setup/Install
 ```bash
 pip install vggtmu
@@ -70,6 +81,11 @@ uv run --extra sfm eval.py sfm --colmap /path/to/colmap
 ```bash
 uv run --extra odometry eval.py odometry --dataset cambridge
 uv run --extra odometry eval.py odometry --dataset eth3d
+```
+
+**Reconstruction on ETH3D.** The 25 high-resolution multi-view scenes ([training](https://www.eth3d.net/data/multi_view_training_dslr_undistorted.7z) and [test](https://www.eth3d.net/data/multi_view_test_dslr_undistorted.7z) undistorted DSLR images) extracted into `data/eth3d`. Relative pose AUC over all image pairs, as in Keystone: about 83 / 93.4 / 95.8 at 1° / 3° / 5° after the refinement, from 9.0 / 34.4 / 48.5 for VGGT-μ's cameras, in 5 s per scene on a GH200 (Keystone's refinement of the same cameras and all-pairs matches: 81.9 / 93.0 / 95.6).
+```bash
+uv run --extra reconstruction eval.py reconstruction
 ```
 
 **Runtime and memory.**

@@ -4,6 +4,7 @@
     uv run --extra eval eval.py visloc --cond poses+focals
     uv run --extra sfm eval.py sfm --colmap /path/to/colmap
     uv run --extra odometry eval.py odometry --dataset eth3d
+    uv run --extra reconstruction eval.py reconstruction
     uv run --extra eval eval.py complexity
 """
 
@@ -46,6 +47,18 @@ def sfm(root: str = "data/imc2023/train/phototourism", colmap: str = "colmap", w
     save("sfm_imc2023", sfm_imc(VGGTMu.from_pretrained(weights).cuda(), root, f"{out}/sfm", colmap), out)
 
 
+def reconstruction(
+    root: str = "data/eth3d", pairs: Literal["model", "retrieval", "exhaustive"] = "model", num_pairs: int = 20,
+    num_keypoints: int = 4096, weights: str | None = None, out: str = "results",
+) -> None:
+    """Reconstruction (LoMa matches, GPU triangulation and bundle adjustment) on the ETH3D multi-view scenes."""
+    from vggtmu.benchmarks.reconstruction import reconstruction_eth3d
+
+    model = VGGTMu.from_pretrained(weights).cuda()
+    name = f"reconstruction_eth3d_{pairs}"
+    save(name, reconstruction_eth3d(model, root, pairs, num_pairs, num_keypoints, f"{out}/{name}"), out)
+
+
 def odometry(
     dataset: Literal["cambridge", "eth3d"] = "eth3d", root: str | None = None, weights: str | None = None, out: str = "results"
 ) -> None:
@@ -66,4 +79,4 @@ def complexity(frames: tuple[int, ...] = (1, 10, 50, 100, 200, 500, 1000), weigh
 
 
 if __name__ == "__main__":
-    tyro.extras.subcommand_cli_from_dict({"relpose": relpose, "visloc": visloc, "sfm": sfm, "odometry": odometry, "complexity": complexity})
+    tyro.extras.subcommand_cli_from_dict({"relpose": relpose, "visloc": visloc, "sfm": sfm, "reconstruction": reconstruction, "odometry": odometry, "complexity": complexity})
