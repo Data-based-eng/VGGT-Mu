@@ -1,0 +1,131 @@
+"""Sparse reconstruction from VGGT-μ's cameras: LoMa matches, then triangulation and bundle adjustment on the GPU.
+
+    from vggtmu import VGGTMu
+    from vggtmu.reconstruction import reconstruct
+
+    rec = reconstruct(VGGTMu.from_pretrained().cuda(), paths)
+    rec.save("sparse")  # COLMAP text model
+"""
+
+import os
+import time
+from dataclasses import dataclass
+from pathlib import Path
+
+import numpy as np
+import torch
+
+from ..geometry import mat_to_quat
+from ..io import input_transform, load_images
+from .matching import Features, PairMode, match_pairs, pose_scores, retrieval_scores, select_pairs
+from .refinement import Cameras, Matches, refine
+
+__all__ = ["Reconstruction", "reconstruct"]
+
+
+@dataclass
+class Reconstruction:
+    """``extrinsics`` (N, 3, 4) camera-from-world in metres and ``intrinsics`` (N, 3, 3) in pixels of the original
+    images of ``sizes`` (N, 2) width and height; ``points`` (P, 3) with ``colors`` (P, 3) uint8, observed in
+    ``observations`` (M, 2) [point, image] at pixels ``xy`` (M, 2); ``initial_extrinsics`` VGGT-μ's cameras; ``group``
+    (N,) the camera of each image. ``names`` are the image paths relative to their common folder."""
+
+    names: list[str]
+    sizes: np.ndarray
+    extrinsics: np.ndarray
+    intrinsics: np.ndarray
+    group: np.ndarray
+    points: np.ndarray
+    colors: np.ndarray
+    observations: np.ndarray
+    xy: np.ndarray
+    initial_extrinsics: np.ndarray
+
+    def save(self, folder: str | Path) -> None:
+        """COLMAP text model (cameras.txt, images.txt, points3D.txt): SIMPLE_PINHOLE cameras, one per group."""
+        folder = Path(folder)
+        folder.mkdir(parents=True, exist_ok=True)
+        with open(folder / "cameras.txt", "w") as f:
+            for g in np.unique(self.group):
+                i = int(np.flatnonzero(self.group == g)[0])
+                (w, h), K = self.sizes[i], self.intrinsics[i]
+                f.write(f"{g + 1} SIMPLE_PINHOLE {w} {h} {K[0, 0]:.6f} {K[0, 2]:.6f} {K[1, 2]:.6f}\n")
+        point, image = self.observations.T
+        order = np.lexsort((np.arange(len(image)), image))  # observations by image: their 2D point index
+        index = np.empty(len(order), dtype=np.int64)
+        starts = np.searchsorted(image[order], np.arange(len(self.names)))
+        index[order] = np.arange(len(order)) - starts[image[order]]
+        quats = mat_to_quat(torch.from_numpy(self.extrinsics[:, :, :3])).numpy()[:, [3, 0, 1, 2]]
+        with open(folder / "images.txt", "w") as f:
+            for i, name in enumerate(self.names):
+                obs = order[image[order] == i]
+                f.write(f"{i + 1} {' '.join(f'{v:.9f}' for v in (*quats[i], *self.extrinsics[i, :, 3]))} {self.group[i] + 1} {name}\n")
+                f.write(" ".join(f"{x:.2f} {y:.2f} {p + 1}" for (x, y), p in zip(self.xy[obs], point[obs])) + "\n")
+        tracks = np.split(np.argsort(point, kind="stable"), np.cumsum(np.bincount(point, minlength=len(self.points)))[:-1])
+        with open(folder / "points3D.txt", "w") as f:
+            for p, (X, c, obs) in enumerate(zip(self.points, self.colors, tracks)):
+                track = " ".join(f"{image[o] + 1} {index[o]}" for o in obs)
+                f.write(f"{p + 1} {X[0]:.6f} {X[1]:.6f} {X[2]:.6f} {c[0]} {c[1]} {c[2]} 0 {track}\n")
+
+
+def initial_cameras(model, images: list, sizes: np.ndarray, shared_camera: bool) -> Cameras:
+    """VGGT-μ's cameras for PIL ``images`` (downscaled originals of ``sizes``) in metres, with the intrinsics
+    mapped to the original pixels: one focal length and principal point per image, or per image size with
+    ``shared_camera`` (their medians)."""
+    inputs = load_images(images)
+    device = next(model.parameters()).device
+    pred = model.predict(inputs.to(device))
+    T = np.stack([input_transform(im.size, inputs.shape[-2:]) @ np.diag([im.width / w, im.height / h, 1]) for im, (w, h) in zip(images, sizes)])
+    K = np.linalg.solve(T, pred["intrinsics"][0].double().cpu().numpy())
+    calib = np.stack([K[:, :2, :2].diagonal(0, 1, 2).mean(1), K[:, 0, 2], K[:, 1, 2]], 1)
+    group = np.unique(sizes, axis=0, return_inverse=True)[1].reshape(-1) if shared_camera else np.arange(len(images))
+    calib = np.stack([np.median(calib[group == g], 0) for g in range(group.max() + 1)])
+    E = pred["extrinsics"][0].double()
+    return Cameras(E[:, :, :3], E[:, :, 3] * pred["scale"].double(), torch.from_numpy(calib).to(device), torch.from_numpy(group).to(device))
+
+
+def reconstruct(model, paths: list, pairs: PairMode = "model", num_pairs: int = 20, num_keypoints: int = 4096,
+                shared_camera: bool = True, matcher=None, log=print) -> Reconstruction:
+    """Reconstruct a set of images: VGGT-μ's cameras, LoMa matches between ``num_pairs`` partners of every image
+    (``pairs``: the closest by VGGT-μ's cameras, by MegaLoc retrieval, or all pairs) and refinement by rounds of
+    triangulation and bundle adjustment (:mod:`.refinement`). With ``shared_camera``, images of one size share a
+    camera (focal length and principal point are refined), as for a video or a single camera; otherwise every image
+    has its own focal length. ``matcher``: a LoMa model (LoMa-B by default)."""
+    from loma import LoMa, LoMaB
+
+    tic = time.perf_counter()
+    lap = lambda what: log(f"{what} ({time.perf_counter() - tic:.1f} s)")
+    matcher = matcher or LoMa(LoMaB())
+    feats = Features(matcher, paths, num_keypoints)
+    lap(f"{len(paths)} images, {num_keypoints} keypoints each")
+    cams = initial_cameras(model, feats.images, feats.sizes.cpu().numpy(), shared_camera)
+    initial = torch.cat([cams.R, cams.t[..., None]], -1).cpu().numpy()
+    lap("VGGT-μ cameras")
+    if pairs == "model":
+        scores = pose_scores(cams.centers, cams.R[:, 2])
+    elif pairs == "retrieval":
+        scores = retrieval_scores(feats.images, feats.xy.device)
+    elif pairs == "exhaustive":
+        scores = None
+    else:
+        raise ValueError(f'pairs must be "model", "retrieval" or "exhaustive", not {pairs!r}')
+    pair_index = select_pairs(scores, len(paths), num_pairs, feats.xy.device)
+    nodes1, nodes2 = match_pairs(matcher, feats, pair_index)
+    lap(f"{len(pair_index)} pairs matched, {len(nodes1)} verified matches")
+    matches = Matches(nodes1, nodes2, feats.xy.double(), feats.unit)
+    cams, X, obs = refine(cams, matches, "all" if shared_camera else "focal", log=log)
+    lap("refined")
+    E = torch.cat([cams.R, cams.t[..., None]], -1).cpu().numpy()
+    calib = cams.calib[cams.group].cpu().numpy()
+    K = np.zeros((len(E), 3, 3))
+    K[:, 0, 0] = K[:, 1, 1] = calib[:, 0]
+    K[:, :2, 2], K[:, 2, 2] = calib[:, 1:], 1
+    first = torch.zeros(len(X), dtype=torch.long, device=X.device).scatter_reduce(
+        0, obs.point, torch.arange(len(obs.point), device=X.device), "amin", include_self=False)
+    colors = feats.colors.flatten(0, 1)[obs.node[first]]
+    paths = [os.path.abspath(p) for p in paths]
+    root = os.path.commonpath([os.path.dirname(p) for p in paths])
+    return Reconstruction(
+        names=[os.path.relpath(p, root) for p in paths], sizes=feats.sizes.cpu().numpy(), extrinsics=E, intrinsics=K,
+        group=cams.group.cpu().numpy(), points=X.cpu().numpy(), colors=colors.cpu().numpy(),
+        observations=torch.stack([obs.point, obs.image], 1).cpu().numpy(), xy=obs.xy.cpu().numpy(), initial_extrinsics=initial)

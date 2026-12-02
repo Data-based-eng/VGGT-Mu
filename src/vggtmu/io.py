@@ -1,3 +1,4 @@
+from contextlib import nullcontext
 from typing import Literal
 
 import numpy as np
@@ -26,23 +27,38 @@ def target_size(width: int, height: int, resolution: int = 256, mode: ImageMode 
     return (resolution, short) if aspect >= 1 else (short, resolution)
 
 
+def crop_box(width: int, height: int, lo: float = 0.5, hi: float = 2.0) -> tuple[int, int, int, int]:
+    """(left, top, right, bottom) of the center crop to aspect ratios (height / width) in [lo, hi]."""
+    if height / width < lo:
+        cw = min(width, max(1, round(height / lo)))
+        return (width - cw) // 2, 0, (width - cw) // 2 + cw, height
+    if height / width > hi:
+        ch = min(height, max(1, round(width * hi)))
+        return 0, (height - ch) // 2, width, (height - ch) // 2 + ch
+    return 0, 0, width, height
+
+
 def crop_aspect(image: Image.Image, lo: float = 0.5, hi: float = 2.0) -> Image.Image:
-    w, h = image.size
-    if h / w < lo:
-        cw = min(w, max(1, round(h / lo)))
-        return image.crop(((w - cw) // 2, 0, (w - cw) // 2 + cw, h))
-    if h / w > hi:
-        ch = min(h, max(1, round(w * hi)))
-        return image.crop((0, (h - ch) // 2, w, (h - ch) // 2 + ch))
-    return image
+    box = crop_box(*image.size, lo, hi)
+    return image if box == (0, 0, *image.size) else image.crop(box)
+
+
+def input_transform(size: tuple[int, int], input_hw: tuple[int, int], resolution: int = 256, mode: ImageMode = "max_size") -> np.ndarray:
+    """(3, 3) map from the pixels of an original image of ``size`` (width, height) to those of its ``load_images``
+    input of ``input_hw``: the aspect crop, resize and padding."""
+    left, top, right, bottom = crop_box(*size)
+    h, w = target_size(right - left, bottom - top, resolution, mode)
+    sx, sy = w / (right - left), h / (bottom - top)
+    pad_x, pad_y = (input_hw[1] - w) // 2, (input_hw[0] - h) // 2
+    return np.array([[sx, 0, pad_x - sx * left], [0, sy, pad_y - sy * top], [0, 0, 1]])
 
 
 def load_images(paths: list, resolution: int = 256, mode: ImageMode = "max_size") -> torch.Tensor:
-    """(N, 3, H, W) in [0, 1]. Aspect ratios are center-cropped to [1:2, 2:1]; images of different
-    sizes are centered on a white canvas of the largest one."""
+    """(N, 3, H, W) in [0, 1] from image files or PIL images. Aspect ratios are center-cropped to [1:2, 2:1];
+    images of different sizes are centered on a white canvas of the largest one."""
     images = []
     for path in paths:
-        with Image.open(path) as image:
+        with nullcontext(path) if isinstance(path, Image.Image) else Image.open(path) as image:
             if image.mode == "RGBA":
                 image = Image.alpha_composite(Image.new("RGBA", image.size, (255, 255, 255, 255)), image)
             image = crop_aspect(image.convert("RGB"))
