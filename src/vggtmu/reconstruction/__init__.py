@@ -27,8 +27,8 @@ __all__ = ["Reconstruction", "reconstruct"]
 class Reconstruction:
     """``extrinsics`` (N, 3, 4) camera-from-world in metres and ``intrinsics`` (N, 3, 3) in pixels of the original
     images of ``sizes`` (N, 2) width and height; ``points`` (P, 3) with ``colors`` (P, 3) uint8, observed in
-    ``observations`` (M, 2) [point, image] at pixels ``xy`` (M, 2); ``initial_extrinsics`` VGGT-μ's cameras. ``names``
-    are the image paths relative to their common folder."""
+    ``observations`` (M, 2) [point, image] at pixels ``xy`` (M, 2); ``initial_extrinsics`` VGGT-μ's cameras; ``group``
+    (N,) the camera of each image. ``names`` are the image paths relative to their common folder."""
 
     names: list[str]
     sizes: np.ndarray
@@ -101,8 +101,14 @@ def reconstruct(model, paths: list, pairs: PairMode = "model", num_pairs: int = 
     cams = initial_cameras(model, feats.images, feats.sizes.cpu().numpy(), shared_camera)
     initial = torch.cat([cams.R, cams.t[..., None]], -1).cpu().numpy()
     lap("VGGT-μ cameras")
-    scores = {"model": lambda: pose_scores(cams.centers, cams.R[:, 2]), "retrieval": lambda: retrieval_scores(feats.images, feats.xy.device),
-              "exhaustive": lambda: None}[pairs]()
+    if pairs == "model":
+        scores = pose_scores(cams.centers, cams.R[:, 2])
+    elif pairs == "retrieval":
+        scores = retrieval_scores(feats.images, feats.xy.device)
+    elif pairs == "exhaustive":
+        scores = None
+    else:
+        raise ValueError(f'pairs must be "model", "retrieval" or "exhaustive", not {pairs!r}')
     pair_index = select_pairs(scores, len(paths), num_pairs, feats.xy.device)
     nodes1, nodes2 = match_pairs(matcher, feats, pair_index)
     lap(f"{len(pair_index)} pairs matched, {len(nodes1)} verified matches")

@@ -1,7 +1,10 @@
 import math
 
+import numpy as np
 import torch
+from PIL import Image
 
+from vggtmu.io import input_transform, load_images
 from vggtmu.reconstruction.refinement import Cameras, Matches, _so3_exp, refine, verify
 
 
@@ -51,6 +54,20 @@ def test_refine() -> None:
     assert len(obs.point) > 0.95 * N * P
 
 
+def test_input_transform() -> None:
+    """``input_transform`` maps a pixel of the original image to the same content in ``load_images``' input,
+    through the aspect crop, the resize and the padding onto the canvas of a differently sized image."""
+    wide = Image.new("RGB", (3000, 1000), "black")
+    wide.paste((255, 0, 0), (1980, 280, 2020, 320))  # red square centred at (2000, 300)
+    tall = Image.new("RGB", (800, 1200), "black")
+    inputs = load_images([wide, tall])
+    u, v, _ = input_transform(wide.size, inputs.shape[-2:]) @ np.array([2000.0, 300.0, 1.0])
+    red = (inputs[0, 0] > 0.5) & (inputs[0, 1] < 0.5)
+    y, x = red.nonzero(as_tuple=True)
+    assert abs(x.float().mean() + 0.5 - u) < 1 and abs(y.float().mean() + 0.5 - v) < 1, (x.float().mean(), y.float().mean(), u, v)
+
+
 if __name__ == "__main__":
     test_verify()
     test_refine()
+    test_input_transform()

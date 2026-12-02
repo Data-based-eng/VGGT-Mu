@@ -1,7 +1,7 @@
 """Cameras for a folder of images, or a sparse reconstruction of them (COLMAP model).
 
     uv run --extra eval demo.py <folder> [--solver chaining]
-    uv run --extra reconstruction demo.py <folder> --reconstruct sparse
+    uv run --extra reconstruction demo.py <folder> --reconstruct sparse  # COLMAP model in sparse/; --solver, --out unused
 """
 
 from pathlib import Path

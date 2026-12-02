@@ -20,7 +20,7 @@ dependencies = [
 eval = ["torchvision", "tqdm", "tyro"]
 sfm = ["numpy>=2", "pycolmap==4.1.1", "tyro"]  # the COLMAP version of the paper's results; x86-64 wheels only
 odometry = ["gtsam==4.3a0", "tyro"]  # 4.3a0 is the first GTSAM with NumPy 2 wheels
-reconstruction = ["lomatch>=1.2", "huggingface_hub", "safetensors", "tyro"]  # huggingface_hub, safetensors: MegaLoc retrieval
+reconstruction = ["lomatch>=1.2,<1.3", "huggingface_hub", "safetensors", "tyro"]  # batches LoMa internals; huggingface_hub, safetensors: MegaLoc retrieval
 train = ["torchvision", "tyro"]
 dev = ["pytest", "ruff"]
 

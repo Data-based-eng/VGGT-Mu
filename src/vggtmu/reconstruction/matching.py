@@ -9,7 +9,7 @@ import torch.nn.functional as F
 from PIL import Image
 
 from ..io import to_tensor
-from .refinement import RANSAC_ERROR, verify
+from .refinement import RANSAC_ERROR, REFERENCE_SIZE, verify
 
 PairMode = Literal["model", "retrieval", "exhaustive"]
 
@@ -63,8 +63,6 @@ class Features:
     @property
     def unit(self) -> torch.Tensor:
         """Pixel scale of each image relative to a 1600 px long side, for the pixel thresholds."""
-        from .refinement import REFERENCE_SIZE
-
         return self.sizes.max(1).values.double() / REFERENCE_SIZE
 
 

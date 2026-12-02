@@ -16,6 +16,7 @@ import tyro
 
 from vggtmu import VGGTMu
 from vggtmu.benchmarks.complexity import complexity as measure
+from vggtmu.reconstruction.matching import PairMode
 
 
 def save(name: str, result: dict, out: str) -> None:
@@ -48,7 +49,7 @@ def sfm(root: str = "data/imc2023/train/phototourism", colmap: str = "colmap", w
 
 
 def reconstruction(
-    root: str = "data/eth3d", pairs: Literal["model", "retrieval", "exhaustive"] = "model", num_pairs: int = 20,
+    root: str = "data/eth3d", pairs: PairMode = "model", num_pairs: int = 20,
     num_keypoints: int = 4096, weights: str | None = None, out: str = "results",
 ) -> None:
     """Reconstruction (LoMa matches, GPU triangulation and bundle adjustment) on the ETH3D multi-view scenes."""
