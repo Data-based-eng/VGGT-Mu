@@ -39,7 +39,7 @@ for image in load_images(video_frames):  # one at a time works too
 poses = vo.finish()  # (N, 4, 4) camera-to-world, in metres
 ```
 
-For a sparse reconstruction, `reconstruct` refines VGGT-μ's cameras with [LoMa](https://github.com/davnords/LoMa) matches by rounds of triangulation and bundle adjustment, following [Keystone](https://github.com/sithu31296/keystone), with every step on the GPU (`pip install vggtmu[reconstruction]`):
+For a sparse reconstruction, `reconstruct` refines VGGT-μ's cameras with [LoMa](https://github.com/davnords/LoMa) matches by rounds of triangulation and bundle adjustment. This is the method of [Keystone](https://github.com/sithu31296/keystone) ([Aung et al., *Proper Refinement Matters More Than Accurate SfM Initialization*](https://arxiv.org/abs/2611.39121)), reimplemented in PyTorch so that every step runs on the GPU; please cite Keystone if you use it (`pip install vggtmu[reconstruction]`):
 ```python
 from vggtmu.reconstruction import reconstruct
 
@@ -49,6 +49,18 @@ rec.points, rec.colors           # (P, 3) and (P, 3) uint8
 rec.save("sparse")               # COLMAP model, e.g. for Gaussian splatting
 ```
 `uv run --extra reconstruction demo.py <folder> --reconstruct sparse` does the same for a folder of images. Each image is matched with the 20 images closest to it by VGGT-μ's cameras (`pairs="retrieval"` uses [MegaLoc](https://github.com/gmberton/MegaLoc), `pairs="exhaustive"` all pairs). Images of one size share a camera; pass `shared_camera=False` for photos from different cameras. `num_keypoints=2048` halves the matching time at a small cost in accuracy.
+
+<details>
+<summary>Differences from Keystone</summary>
+
+The steps are Keystone's: LoMa matches, RANSAC verification, then rounds of triangulation, bundle adjustment and outlier filtering, using only the predicted cameras. The differences:
+- PyTorch on the GPU instead of COLMAP and PoseLib, batched over all pairs, tracks and images (ETH3D: 5 s per scene end to end vs. 61 s for Keystone's refinement alone).
+- Pairs from VGGT-μ's cameras instead of retrieval, and no chunking: VGGT-μ predicts 1,000+ images in one pass.
+- Tracks link only matches that agree with the current cameras in 3D, so that wrong matches cannot chain distinct points together. Without this, a 1,220-frame video ends up worse than VGGT-μ's cameras.
+- Filtering thresholds tighten over the rounds (16 → 4 px, 10° → 2°).
+
+With the last two switched off, ETH3D gives 81.3 / 92.8 / 95.5, close to Keystone's own refinement of the same inputs (81.9 / 93.0 / 95.6).
+</details>
 
 ## Setup/Install
 ```bash
@@ -137,6 +149,16 @@ The weights download when the model is created. Direct link: [vggtmu.pt](https:/
       archivePrefix={arXiv},
       primaryClass={cs.CV},
       url={https://arxiv.org/abs/2611.36151},
+}
+```
+
+The reconstruction reimplements Keystone; if you use it, please also cite
+```bibtex
+@article{aung2026keystone,
+  title   = {Keystone: Proper Refinement Matters More Than Accurate SfM Initialization},
+  author  = {Sithu Aung and Viktor Kocur and Yaqing Ding and Torsten Sattler and Zuzana Kukelova},
+  journal = {arXiv preprint arXiv:2611.39121},
+  year    = {2026}
 }
 ```
 

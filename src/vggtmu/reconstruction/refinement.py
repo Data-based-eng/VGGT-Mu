@@ -5,8 +5,8 @@ the predicted cameras are used. The matches are verified by RANSAC, and every ro
 current cameras and runs bundle adjustment with outlier filtering. The first round uses every match as a
 two-view track; later rounds link the matches that agree with the current cameras into tracks, so that wrong
 matches cannot chain distinct points together. Everything is batched over pairs, tracks and observations: RANSAC
-on all pairs at once, tracks by label propagation, PnP for the images that lost their points, and
-Levenberg-Marquardt with the points eliminated by a Schur complement and a dense Cholesky solve over the cameras.
+on all pairs at once, tracks by label propagation, and Levenberg-Marquardt with the points eliminated by a Schur
+complement and a dense Cholesky solve over the cameras.
 
 Cameras are pinhole with one focal length, in pixels of the original images; ``Cameras.group`` shares one focal
 length (and principal point) between images.
@@ -32,8 +32,6 @@ MAX_REPROJECTION_ERROR = 4.0  # px, observations are filtered above
 FIRST_REPROJECTION_ERROR = 16.0  # the same in the first round, halved every round down to MAX_REPROJECTION_ERROR
 MIN_TRIANGULATION_ANGLE = 1.5  # degrees
 TWO_VIEW_MATCHES = 2**21  # matches (at most, sampled) used as two-view tracks in the first round
-RELOCALIZE_FRACTION = 0.15  # images observing fewer of their matched keypoints are relocalized by PnP
-PNP_CORRESPONDENCES = 1024  # at most, sampled, per relocalized image
 LOSS_SCALE = 1.0  # px, soft-L1 loss
 POINT_DAMPING = 1e-4  # relative, of the points in bundle adjustment
 PAIR_CHUNK = 2**21  # observation pairs per chunk of the Schur complement
@@ -182,46 +180,6 @@ def verify(x1: torch.Tensor, x2: torch.Tensor, valid: torch.Tensor, threshold: t
         F = _eight_point(y1, y2, inliers.float())
         inliers = (_sampson(F[:, None], y1, y2)[:, 0] < thr) & valid
     return inliers & (inliers.sum(1, keepdim=True) >= MIN_INLIERS)
-
-
-def _dlt_pose(x: torch.Tensor, Y: torch.Tensor, weight: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
-    """Camera-from-world R (..., 3, 3), t (..., 3) from weighted 2D-3D correspondences: normalized image
-    points x (..., M, 2) and points Y (..., M, 3), by the linear (DLT) estimate of the projection matrix."""
-    Yh = torch.cat([Y, torch.ones_like(Y[..., :1])], -1).double()
-    z = torch.zeros_like(Yh)
-    A = torch.cat([torch.cat([-Yh, z, x[..., :1].double() * Yh], -1), torch.cat([z, -Yh, x[..., 1:].double() * Yh], -1)], -2)
-    w = torch.cat([weight, weight], -1).double()
-    P = torch.linalg.eigh(A.mT @ (w[..., None] * A))[1][..., 0].reshape(*A.shape[:-2], 3, 4)
-    P = P * torch.sign(torch.linalg.det(P[..., :3]))[..., None, None]
-    U, S, Vh = torch.linalg.svd(P[..., :3])
-    return U @ Vh, P[..., 3] / S.mean(-1, keepdim=True)
-
-
-def pnp(x: torch.Tensor, X: torch.Tensor, valid: torch.Tensor, threshold: torch.Tensor, seed: int = 0):
-    """Camera-from-world R (B, 3, 3), t (B, 3) and inliers (B, M) of B images from 2D-3D correspondences: normalized
-    image points x (B, M, 2) and world points X (B, M, 3), padded (``valid`` first in each row), by RANSAC with the
-    six-point DLT and two least-squares refits. ``threshold`` (B,) in normalized image units."""
-    n = valid.sum(1)
-    c = (X * valid[..., None]).sum(1) / n[:, None].clamp_min(1)
-    s = ((X - c[:, None]).norm(dim=-1) * valid).sum(1) / n.clamp_min(1)
-    Y = (X - c[:, None]) / s[:, None, None].clamp_min(1e-12)
-
-    def inliers_of(R, t):
-        p = (R[..., None, :, :] @ Y[:, None, :, :, None].double())[..., 0] + t[..., None, :]
-        err = (p[..., :2] / p[..., 2:] - x[:, None].double()).norm(dim=-1)
-        return (p[..., 2] > 0) & (err < threshold[:, None, None]) & valid[:, None]
-
-    gen = torch.Generator(x.device).manual_seed(seed)
-    sample = (torch.rand(len(x), RANSAC_ITERATIONS, 6, generator=gen, device=x.device) * n[:, None, None]).long()
-    take = lambda y: torch.gather(y[:, None].expand(-1, RANSAC_ITERATIONS, -1, -1), 2, sample[..., None].expand(-1, -1, -1, y.shape[-1]))
-    R, t = _dlt_pose(take(x), take(Y), torch.ones_like(sample, dtype=torch.float))
-    inliers = inliers_of(R, t)
-    best = inliers.sum(-1).argmax(1)
-    R, t, inliers = R[torch.arange(len(x)), best], t[torch.arange(len(x)), best], inliers[torch.arange(len(x)), best]
-    for _ in range(2):
-        R, t = _dlt_pose(x, Y, inliers.float())
-        inliers = inliers_of(R[:, None], t[:, None])[:, 0]
-    return R, s[:, None] * t - (R @ c[..., None].double())[..., 0], inliers
 
 
 # --- tracks -----------------------------------------------------------------------------------------------------
@@ -464,59 +422,10 @@ def _points(X: torch.Tensor, tracks: Tracks, keep: torch.Tensor) -> tuple[torch.
     return X[torch.unique(tracks.point[keep])], tracks.subset(keep)
 
 
-def relocalize(cams: Cameras, X: torch.Tensor, obs: Tracks, matches: Matches, initial: torch.Tensor, log=print) -> Cameras:
-    """New poses by PnP for the images that observe less than RELOCALIZE_FRACTION of their matched keypoints, from
-    their matches to keypoints that observe a point, with their ``initial`` calibration (G, 3), which a relocalized
-    image's camera group is reset to (unless it is shared); adopted when they explain more observations."""
-    N, K = len(cams.R), matches.xy.shape[1]
-    kept = torch.bincount(obs.image, minlength=N)
-    matched = torch.bincount(torch.unique(torch.cat([matches.a, matches.b])) // K, minlength=N)
-    weak = torch.nonzero(kept < RELOCALIZE_FRACTION * matched).flatten()
-    if len(weak) == 0:
-        return cams
-    point_of = torch.full((N * K,), -1, dtype=torch.long, device=X.device).index_put_((obs.node,), obs.point)
-    src, dst = torch.cat([matches.a, matches.b]), torch.cat([matches.b, matches.a])
-    use = torch.isin(src // K, weak) & (point_of[dst] >= 0)
-    src, point = src[use], point_of[dst[use]]
-    order = torch.argsort(src, stable=True)
-    src, point = src[order], point[order]
-    first = torch.ones_like(src, dtype=torch.bool)
-    first[1:] = src[1:] != src[:-1]  # one point per keypoint
-    src, point = src[first], point[first]
-    gen = torch.Generator(X.device).manual_seed(0)
-    shuffle = torch.randperm(len(src), generator=gen, device=X.device)
-    order = shuffle[torch.argsort(src[shuffle] // K, stable=True)]  # by image, in random order
-    src, point = src[order], point[order]
-    image, slot = torch.unique(src // K, return_inverse=True)
-    rank = torch.arange(len(src), device=X.device) - torch.searchsorted(slot, slot, side="left")
-    sample = rank < PNP_CORRESPONDENCES
-    src, point, slot, rank = src[sample], point[sample], slot[sample], rank[sample]
-    M = int(rank.max()) + 1 if len(rank) else 0
-    if M < MIN_INLIERS:
-        return cams
-    calib = initial[cams.group[image]]
-    xy = matches.xy.flatten(0, 1)[src].to(X.dtype)
-    x = X.new_zeros(len(image), M, 2).index_put_((slot, rank), (xy - calib[slot, 1:]) / calib[slot, :1])
-    Xw = X.new_zeros(len(image), M, 3).index_put_((slot, rank), X[point])
-    valid = torch.zeros(len(image), M, dtype=torch.bool, device=X.device).index_put_((slot, rank), torch.ones_like(slot, dtype=torch.bool))
-    threshold = MAX_REPROJECTION_ERROR * matches.unit[image] / calib[:, 0]
-    R, t, inliers = (torch.cat(v) for v in zip(*(pnp(*args) for args in zip(*(v.split(8) for v in (x, Xw, valid, threshold))))))
-    better = (inliers.sum(1) >= MIN_INLIERS) & (inliers.sum(1) > 1.5 * kept[image])
-    if better.any():
-        log(f"relocalized {int(better.sum())} of {len(weak)} weakly observed images")
-        R_all, t_all, calib_all = cams.R.clone(), cams.t.clone(), cams.calib.clone()
-        R_all[image[better]], t_all[image[better]] = R[better].to(R_all.dtype), t[better].to(t_all.dtype)
-        own = torch.bincount(cams.group, minlength=len(calib_all))[cams.group[image[better]]] == 1
-        calib_all[cams.group[image[better]][own]] = initial[cams.group[image[better]][own]].to(calib_all.dtype)
-        cams = replace(cams, R=R_all, t=t_all, calib=calib_all)
-    return cams
-
-
 def refine(cams: Cameras, matches: Matches, refine_calib: str = "focal", rounds: int = NUM_ROUNDS, log=print):
     """Rounds of triangulation at the current cameras, then bundle adjustment and outlier filtering: first of the
-    matches as two-view tracks, then of tracks of the matches that agree with the cameras, after relocalizing the
-    images that lost their points. Returns the refined cameras, the points (P, 3) and their observations."""
-    initial, X, obs = cams.calib.clone(), None, None
+    matches as two-view tracks, then of tracks of the matches that agree with the cameras.
+    Returns the refined cameras, the points (P, 3) and their observations."""
     for round_index in range(rounds):
         # coarse to fine, so that early rounds keep the observations that pull far-off cameras (or groups of
         # cameras) back, rather than leaving them held only by their own points
@@ -524,7 +433,6 @@ def refine(cams: Cameras, matches: Matches, refine_calib: str = "focal", rounds:
         if round_index == 0:
             tracks = matches.two_view_tracks()
         else:
-            cams = relocalize(cams, X, obs, matches, initial, log)
             tracks = matches.tracks(matches.consistent(cams, max_error))
         X, inlier = triangulate(cams, tracks, max(MAX_ANGLE_ERROR, FIRST_ANGLE_ERROR / 2**round_index))
         X, obs = _points(X, tracks, _filter(cams, X, tracks, inlier))
