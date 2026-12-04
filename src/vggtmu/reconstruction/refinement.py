@@ -165,6 +165,10 @@ def verify(x1: torch.Tensor, x2: torch.Tensor, valid: torch.Tensor, threshold: t
     ``threshold`` (B,) in pixels. The pairs are verified ``chunk`` at a time from one seeded generator, so the
     (pairs, RANSAC_ITERATIONS, matches) hypothesis tensors stay bounded on GPUs with little memory: with the
     full batch in one call they took a single multi-gigabyte allocation and crashed a 16 GB card (issue #3)."""
+    if chunk < 1:
+        raise ValueError(f"chunk must be at least 1, not {chunk}")
+    if not len(x1):
+        return torch.zeros_like(valid)
     gen = torch.Generator(x1.device).manual_seed(seed)
     return torch.cat([_verify_batch(x1[i:i + chunk], x2[i:i + chunk], valid[i:i + chunk], threshold[i:i + chunk], gen)
                       for i in range(0, len(x1), chunk)])
