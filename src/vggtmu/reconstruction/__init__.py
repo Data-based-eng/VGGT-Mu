@@ -80,14 +80,16 @@ def load_colmap(folder: str | Path, device: str = "cuda") -> tuple[Cameras, list
     SIMPLE_PINHOLE or SIMPLE_RADIAL cameras; images sharing a camera share a group, and a radial coefficient
     becomes the fourth ``calib`` column (zero for pinhole cameras in a mixed model). Points are not read."""
     folder = Path(folder)
-    cameras = {}
+    cameras, radial = {}, False
     for line in (folder / "cameras.txt").read_text().splitlines():
         if line and not line.startswith("#"):
             f = line.split()
             params = [float(v) for v in f[4:]]
             if f[1] == "SIMPLE_PINHOLE":
                 params.append(0.0)
-            elif f[1] != "SIMPLE_RADIAL":
+            elif f[1] == "SIMPLE_RADIAL":
+                radial = True
+            else:
                 raise ValueError(f"unsupported camera model {f[1]!r} in {folder / 'cameras.txt'}")
             cameras[int(f[0])] = (int(f[2]), int(f[3]), params)
     lines = [line for line in (folder / "images.txt").read_text().splitlines() if line and not line.startswith("#")]
@@ -102,7 +104,7 @@ def load_colmap(folder: str | Path, device: str = "cuda") -> tuple[Cameras, list
         quats.append([float(v) for v in f[1:5]])
         trans.append([float(v) for v in f[5:8]])
     calib = torch.tensor([cameras[i][2] for i in ids], dtype=torch.float64)
-    if (calib[:, 3] == 0).all():
+    if not radial:
         calib = calib[:, :3]  # a pinhole model keeps the pinhole path, exactly as before
     R = quat_to_mat(torch.tensor(quats)[:, [1, 2, 3, 0]]).double()
     return (Cameras(R.to(device), torch.tensor(trans, dtype=torch.float64).to(device), calib.to(device),
