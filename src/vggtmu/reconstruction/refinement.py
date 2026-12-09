@@ -400,7 +400,7 @@ def bundle_adjust(cams: Cameras, X: torch.Tensor, tracks: Tracks, refine_calib: 
         A = (1 + k * r2)[..., None] * eye2 + 2 * k[..., None] * (xy[:, :, None] * xy[:, None, :])  # d(distorted xy) / d(xy)
         Jp = calib[:, :1, None] / z[..., None] * torch.cat([A, -mv(A, xy)[..., None]], -1)
         Jc = torch.cat([-outer(Jp, _skew(RX).mT), Jp, (xy * (1 + k * r2))[..., None], eye2,
-                        calib[:, :1] * xy * r2][: 2 + (q > 0) + (q > 1) + (q > 3)], -1)
+                        (calib[:, :1] * xy * r2)[..., None]][: 2 + (q > 0) + (q > 1) + (q > 3)], -1)
         w = (z[:, 0] > 0) / torch.sqrt(1 + (r / (LOSS_SCALE * unit[:, None])).square().sum(-1))  # soft-L1 IRLS weights
         return r, w, Jc, outer(Jp, cams.R[tracks.image].mT)
 
