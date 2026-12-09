@@ -8,8 +8,9 @@ matches cannot chain distinct points together. Everything is batched over pairs,
 on all pairs at once, tracks by label propagation, and Levenberg-Marquardt with the points eliminated by a Schur
 complement and a dense Cholesky solve over the cameras.
 
-Cameras are pinhole with one focal length, in pixels of the original images; ``Cameras.group`` shares one focal
-length (and principal point) between images.
+Cameras are pinhole with one focal length, in pixels of the original images, or SIMPLE_RADIAL with one radial
+distortion coefficient as a fourth ``calib`` column; ``Cameras.group`` shares one focal length (and principal
+point, and distortion) between images.
 """
 
 import math
@@ -42,7 +43,8 @@ REFERENCE_SIZE = 1600  # px, long side the pixel thresholds above are for; they 
 @dataclass
 class Cameras:
     """``R`` (N, 3, 3) and ``t`` (N, 3) camera-from-world; ``calib`` (G, 3) focal length and principal point of
-    each camera group, ``group`` (N,) the group of each image."""
+    each camera group, or (G, 4) with the radial distortion coefficient, ``group`` (N,) the group of each
+    image."""
 
     R: torch.Tensor
     t: torch.Tensor
@@ -130,11 +132,32 @@ class Matches:
             for X, image, other in ((C[i] + da[:, None] * ra, j, b), (C[j] + db[:, None] * rb, i, a)):
                 p = (cams.R[image] @ X[..., None])[..., 0] + cams.t[image]
                 calib = cams.calib[cams.group[image]]
-                err = (calib[:, :1] * p[:, :2] / p[:, 2:] + calib[:, 1:] - flat[other]).norm(dim=-1) / self.unit[image]
+                err = (calib[:, :1] * _distort(p[:, :2] / p[:, 2:], _distortion(calib)) + calib[:, 1:3]
+                       - flat[other]).norm(dim=-1) / self.unit[image]
                 ok &= (p[:, 2] > 0) & (err < max_error)
             keep.append(ok)
             offset += len(a)
         return torch.cat(keep)
+
+
+def _distortion(calib: torch.Tensor) -> torch.Tensor:
+    """Radial coefficients (..., 1) of ``calib`` rows: zero when there is no fourth column (pinhole)."""
+    return calib[..., 3:4] if calib.shape[-1] > 3 else torch.zeros_like(calib[..., :1])
+
+
+def _distort(xy: torch.Tensor, k: torch.Tensor) -> torch.Tensor:
+    """Normalized coordinates (..., 2) under COLMAP SIMPLE_RADIAL distortion: xy * (1 + k * |xy|^2), the
+    convention verified against COLMAP 4.2.1's own projection."""
+    return xy * (1 + k * xy.square().sum(-1, keepdim=True))
+
+
+def _undistort(xy: torch.Tensor, k: torch.Tensor, iterations: int = 10) -> torch.Tensor:
+    """The normalized coordinates that distort to ``xy`` under ``_distort``, by fixed-point iteration (exact
+    for k = 0, and contracting for the small coefficients of real lenses)."""
+    x = xy
+    for _ in range(iterations):
+        x = xy / (1 + k * x.square().sum(-1, keepdim=True))
+    return x
 
 
 # --- two-view verification --------------------------------------------------------------------------------------
@@ -242,9 +265,11 @@ def build_tracks(nodes1: torch.Tensor, nodes2: torch.Tensor, num_keypoints: int,
 
 
 def _ray(cams: Cameras, image: torch.Tensor, xy: torch.Tensor) -> torch.Tensor:
-    """Unit viewing rays (M, 3) in the world frame of pixels ``xy`` (M, 2) in ``image`` (M,)."""
+    """Unit viewing rays (M, 3) in the world frame of pixels ``xy`` (M, 2) in ``image`` (M,): the pixels are
+    undistorted first, so the rays are those of the pinhole camera behind the distortion."""
     calib = cams.calib[cams.group[image]]
-    d = torch.cat([(xy.to(calib.dtype) - calib[:, 1:]) / calib[:, :1], torch.ones_like(calib[:, :1])], -1)
+    d = torch.cat([_undistort((xy.to(calib.dtype) - calib[:, 1:3]) / calib[:, :1], _distortion(calib)),
+                   torch.ones_like(calib[:, :1])], -1)
     return torch.nn.functional.normalize((cams.R[image].mT @ d[..., None])[..., 0], dim=-1)
 
 
@@ -302,7 +327,7 @@ def _project(cams: Cameras, X: torch.Tensor, tracks: Tracks):
     RX = (cams.R[tracks.image] * X[tracks.point][:, None, :]).sum(-1)  # elementwise: tiny GEMMs are slow on GPU
     p = RX + cams.t[tracks.image]
     calib = cams.calib[cams.group[tracks.image]]
-    uv = calib[:, :1] * p[:, :2] / p[:, 2:] + calib[:, 1:]
+    uv = calib[:, :1] * _distort(p[:, :2] / p[:, 2:], _distortion(calib)) + calib[:, 1:3]
     return uv - tracks.xy, p, RX
 
 
@@ -331,16 +356,19 @@ def _pairs(start_a: torch.Tensor, length_a: torch.Tensor, start_b: torch.Tensor,
 def bundle_adjust(cams: Cameras, X: torch.Tensor, tracks: Tracks, refine_calib: str = "focal",
                   iterations: int = BA_ITERATIONS, tolerance: float = FINAL_TOLERANCE) -> tuple[Cameras, torch.Tensor]:
     """Levenberg-Marquardt on the soft-L1 reprojection error, in float64. The first camera's pose is fixed (the
-    scale is kept by the damping). ``refine_calib``: "none", "focal" or "all" (focal length and principal point).
+    scale is kept by the damping). ``refine_calib``: "none", "focal", "all" (focal length and principal point)
+    or "radial" ("all" and the radial distortion coefficient, which starts at zero for pinhole cameras).
     Points are eliminated by the Schur complement; the reduced camera system is dense and solved by Cholesky. It is
     damped on the cameras only (the points by a fixed POINT_DAMPING), so that it is formed once per linearization.
     ``tracks`` must be sorted by point."""
     dt, dev = torch.float64, X.device
     cams = Cameras(cams.R.to(dt), cams.t.to(dt), cams.calib.to(dt), cams.group)
+    if refine_calib == "radial" and cams.calib.shape[1] == 3:  # pinhole input: the coefficient starts at zero
+        cams = replace(cams, calib=torch.cat([cams.calib, torch.zeros_like(cams.calib[:, :1])], 1))
     X = X.to(dt)
     tracks = replace(tracks, xy=tracks.xy.to(dt), unit=tracks.unit.to(dt))
     N, G, P = len(cams.R), len(cams.calib), len(X)
-    q = {"none": 0, "focal": 1, "all": 3}[refine_calib]
+    q = {"none": 0, "focal": 1, "all": 3, "radial": 4}[refine_calib]
     nc = 6 * N + q * G
     group = cams.group[tracks.image]
     var = torch.cat([6 * tracks.image[:, None] + torch.arange(6, device=dev),
@@ -367,8 +395,12 @@ def bundle_adjust(cams: Cameras, X: torch.Tensor, tracks: Tracks, refine_calib: 
         calib = cams.calib[group]
         z = p[:, 2:]
         xy = p[:, :2] / z
-        Jp = calib[:, :1, None] / z[..., None] * torch.cat([eye2, -xy[..., None]], -1)
-        Jc = torch.cat([-outer(Jp, _skew(RX).mT), Jp, xy[..., None], eye2][: 2 + (q > 0) + (q > 1)], -1)
+        k = calib[:, 3:4] if calib.shape[1] > 3 else torch.zeros_like(z)
+        r2 = xy.square().sum(-1, keepdim=True)
+        A = (1 + k * r2)[..., None] * eye2 + 2 * k[..., None] * outer(xy, xy)  # d(distorted xy) / d(xy)
+        Jp = calib[:, :1, None] / z[..., None] * torch.cat([A, -mv(A, xy)[..., None]], -1)
+        Jc = torch.cat([-outer(Jp, _skew(RX).mT), Jp, (xy * (1 + k * r2))[..., None], eye2,
+                        calib[:, :1] * xy * r2][: 2 + (q > 0) + (q > 1) + (q > 3)], -1)
         w = (z[:, 0] > 0) / torch.sqrt(1 + (r / (LOSS_SCALE * unit[:, None])).square().sum(-1))  # soft-L1 IRLS weights
         return r, w, Jc, outer(Jp, cams.R[tracks.image].mT)
 
@@ -453,6 +485,7 @@ def _points(X: torch.Tensor, tracks: Tracks, keep: torch.Tensor) -> tuple[torch.
 def refine(cams: Cameras, matches: Matches, refine_calib: str = "focal", rounds: int = NUM_ROUNDS, log=print):
     """Rounds of triangulation at the current cameras, then bundle adjustment and outlier filtering: first of the
     matches as two-view tracks, then of tracks of the matches that agree with the cameras.
+    ``refine_calib`` is bundle adjustment's: "focal" (the default), "all", "none" or "radial".
     Returns the refined cameras, the points (P, 3) and their observations."""
     for round_index in range(rounds):
         # coarse to fine, so that early rounds keep the observations that pull far-off cameras (or groups of
