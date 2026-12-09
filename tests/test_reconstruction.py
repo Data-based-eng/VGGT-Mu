@@ -121,7 +121,7 @@ def test_refine_distortion() -> None:
     rot_err = torch.rad2deg(torch.arccos(((out.R.mT @ R).diagonal(dim1=-2, dim2=-1).sum(-1) - 1).div(2).clamp(-1, 1)))
     assert rot_err.max() < 0.25, rot_err
     assert (out.calib[0, 0] / 1200 - 1).abs() < 0.01, out.calib
-    assert (out.calib[0, 1:] - torch.tensor([800.0, 600], dtype=torch.float64)).abs().max() < 5, out.calib
+    assert (out.calib[0, 1:3] - torch.tensor([800.0, 600], dtype=torch.float64)).abs().max() < 5, out.calib
     assert (out.calib[0, 3] - 0.05).abs() < 0.005, out.calib
     assert len(obs.point) > 0.95 * N * P
 
