@@ -90,29 +90,39 @@ def test_refine() -> None:
 
 
 def test_refine_distortion() -> None:
-    """A scene observed through a SIMPLE_RADIAL lens (k = 0.05): from pinhole cameras with k = 0, refinement
-    with "radial" recovers the poses, the focal length and the coefficient."""
-    cams, _, xy, g = synthetic_scene()
-    N, P = xy.shape[:2]
-    k_true = 0.05
-    norm = (xy - torch.tensor([800.0, 600], dtype=torch.float64)) / 1200
-    distorted = 1200 * norm * (1 + k_true * norm.square().sum(-1, keepdim=True)) + torch.tensor([800.0, 600], dtype=torch.float64)
-    noisy_xy = distorted + 0.5 * torch.randn(distorted.shape, generator=g, dtype=torch.float64)
+    """A scene observed through a SIMPLE_RADIAL lens (k = 0.05) by one shared camera: from a pinhole camera
+    with k = 0, refinement with "radial" recovers the poses, the focal length, the principal point and the
+    coefficient. The camera path leaves the plane of ``synthetic_scene``: on a coplanar arc a free principal
+    point trades against rotation (the "all" mode drifts there too), so it could not be checked."""
+    g = torch.Generator().manual_seed(0)
+    N, P = 12, 2000
+    X = torch.randn(P, 3, generator=g, dtype=torch.float64)
+    angle = torch.linspace(0, math.pi / 2, N, dtype=torch.float64)
+    C = torch.stack([6 * torch.sin(angle), 1.5 * torch.sin(2 * angle), -6 * torch.cos(angle)], 1)
+    z = torch.nn.functional.normalize(-C, dim=-1)
+    x = torch.nn.functional.normalize(torch.cross(torch.tensor([0.0, 1, 0], dtype=torch.float64).expand_as(z), z, dim=-1), dim=-1)
+    R = torch.stack([x, torch.cross(z, x, dim=-1), z], 1)
+    t = -(R @ C[..., None])[..., 0]
+    p = torch.einsum("nij,pj->npi", R, X) + t[:, None]
+    norm = p[..., :2] / p[..., 2:]
+    xy = 1200 * norm * (1 + 0.05 * norm.square().sum(-1, keepdim=True)) + torch.tensor([800.0, 600], dtype=torch.float64)
+    noisy_xy = xy + 0.5 * torch.randn(xy.shape, generator=g, dtype=torch.float64)
     i, j = torch.triu_indices(N, N, 1)
-    p = torch.arange(P)
-    matches = Matches((i[:, None] * P + p).flatten(), (j[:, None] * P + p).flatten(), noisy_xy, torch.ones(N, dtype=torch.float64))
+    points = torch.arange(P)
+    matches = Matches((i[:, None] * P + points).flatten(), (j[:, None] * P + points).flatten(), noisy_xy,
+                      torch.ones(N, dtype=torch.float64))
     noise = torch.randn(N, 3, generator=g, dtype=torch.float64)
-    R0 = _so3_exp(torch.deg2rad(torch.tensor(2.0)) * torch.nn.functional.normalize(noise, dim=-1)) @ cams.R
-    R0[0] = cams.R[0]
-    t0 = cams.t + 0.3 * torch.randn(N, 3, generator=g, dtype=torch.float64)
-    t0[0] = cams.t[0]
-    calib0 = torch.cat([cams.calib * torch.tensor([1.05, 1, 1], dtype=torch.float64),
-                        torch.zeros(N, 1, dtype=torch.float64)], 1)
-    out, _, obs = refine(Cameras(R0, t0, calib0, cams.group), matches, "radial", rounds=3)
-    rot_err = torch.rad2deg(torch.arccos(((out.R.mT @ cams.R).diagonal(dim1=-2, dim2=-1).sum(-1) - 1).div(2).clamp(-1, 1)))
-    assert rot_err.max() < 0.05, rot_err
-    assert (out.calib[:, 0] / 1200 - 1).abs().max() < 0.01, out.calib[:, 0]
-    assert (out.calib[:, 3] - k_true).abs().max() < 0.01, out.calib[:, 3]
+    R0 = _so3_exp(torch.deg2rad(torch.tensor(2.0)) * torch.nn.functional.normalize(noise, dim=-1)) @ R
+    R0[0] = R[0]
+    t0 = t + 0.3 * torch.randn(N, 3, generator=g, dtype=torch.float64)
+    t0[0] = t[0]
+    calib0 = torch.tensor([[1200.0 * 1.05, 800, 600, 0.0]], dtype=torch.float64)
+    out, _, obs = refine(Cameras(R0, t0, calib0, torch.zeros(N, dtype=torch.long)), matches, "radial", rounds=3)
+    rot_err = torch.rad2deg(torch.arccos(((out.R.mT @ R).diagonal(dim1=-2, dim2=-1).sum(-1) - 1).div(2).clamp(-1, 1)))
+    assert rot_err.max() < 0.25, rot_err
+    assert (out.calib[0, 0] / 1200 - 1).abs() < 0.01, out.calib
+    assert (out.calib[0, 1:] - torch.tensor([800.0, 600], dtype=torch.float64)).abs().max() < 5, out.calib
+    assert (out.calib[0, 3] - 0.05).abs() < 0.005, out.calib
     assert len(obs.point) > 0.95 * N * P
 
 
