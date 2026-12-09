@@ -397,7 +397,7 @@ def bundle_adjust(cams: Cameras, X: torch.Tensor, tracks: Tracks, refine_calib: 
         xy = p[:, :2] / z
         k = calib[:, 3:4] if calib.shape[1] > 3 else torch.zeros_like(z)
         r2 = xy.square().sum(-1, keepdim=True)
-        A = (1 + k * r2)[..., None] * eye2 + 2 * k[..., None] * outer(xy, xy)  # d(distorted xy) / d(xy)
+        A = (1 + k * r2)[..., None] * eye2 + 2 * k[..., None] * (xy[:, :, None] * xy[:, None, :])  # d(distorted xy) / d(xy)
         Jp = calib[:, :1, None] / z[..., None] * torch.cat([A, -mv(A, xy)[..., None]], -1)
         Jc = torch.cat([-outer(Jp, _skew(RX).mT), Jp, (xy * (1 + k * r2))[..., None], eye2,
                         calib[:, :1] * xy * r2][: 2 + (q > 0) + (q > 1) + (q > 3)], -1)
