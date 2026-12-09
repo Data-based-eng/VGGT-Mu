@@ -33,6 +33,41 @@ def test_verify() -> None:
     assert (inliers == ~outlier).float().mean() > 0.97
 
 
+def test_verify_chunks() -> None:
+    """Chunked ``verify`` returns exactly the unchunked inliers, also in the edge cases: the RANSAC samples
+    are drawn in one call and sliced per chunk, so no chunk size (or device generator) can change them."""
+    _, _, xy, g = synthetic_scene()
+    pairs = []
+    for k in range(13):  # 13 pairs: not divisible by the chunk sizes below
+        x1, x2 = xy[k % 12].float(), xy[(k + 3) % 12].float().clone()
+        outlier = torch.rand(x2.shape[0], generator=g) < 0.3
+        x2[outlier] = torch.rand(int(outlier.sum()), 2, generator=g) * 1600
+        pairs.append((x1, x2))
+    x1 = torch.stack([pair[0] for pair in pairs])
+    x2 = torch.stack([pair[1] for pair in pairs])
+    valid = torch.ones_like(x1[..., 0], dtype=torch.bool)
+    threshold = torch.full((len(pairs),), 4.0)
+    whole = verify(x1, x2, valid, threshold, chunk=len(pairs))
+    for chunk in (1, 3, 8, 100):
+        assert torch.equal(verify(x1, x2, valid, threshold, chunk=chunk), whole), chunk
+    assert torch.equal(verify(x1[:1], x2[:1], valid[:1], threshold[:1]), whole[:1])
+    empty = verify(x1[:0], x2[:0], valid[:0], threshold[:0])
+    assert empty.shape == valid[:0].shape and empty.dtype == torch.bool and not empty.any()
+    assert not verify(x1[:, :0], x2[:, :0], valid[:, :0], threshold).any()
+    for bad in (0, -1):
+        try:
+            verify(x1, x2, valid, threshold, chunk=bad)
+            raise AssertionError(f"chunk={bad} did not raise")
+        except ValueError:
+            pass
+    for bad in (None, 2.5, "8", True):
+        try:
+            verify(x1, x2, valid, threshold, chunk=bad)
+            raise AssertionError(f"chunk={bad!r} did not raise")
+        except TypeError:
+            pass
+
+
 def test_refine() -> None:
     """Perturbed cameras (2 degrees, 5 % translation and focal) are refined to the truth."""
     cams, _, xy, g = synthetic_scene()
@@ -69,5 +104,6 @@ def test_input_transform() -> None:
 
 if __name__ == "__main__":
     test_verify()
+    test_verify_chunks()
     test_refine()
     test_input_transform()
