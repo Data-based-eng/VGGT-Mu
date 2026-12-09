@@ -89,6 +89,33 @@ def test_refine() -> None:
     assert len(obs.point) > 0.95 * N * P
 
 
+def test_refine_distortion() -> None:
+    """A scene observed through a SIMPLE_RADIAL lens (k = 0.05): from pinhole cameras with k = 0, refinement
+    with "radial" recovers the poses, the focal length and the coefficient."""
+    cams, _, xy, g = synthetic_scene()
+    N, P = xy.shape[:2]
+    k_true = 0.05
+    norm = (xy - torch.tensor([800.0, 600], dtype=torch.float64)) / 1200
+    distorted = 1200 * norm * (1 + k_true * norm.square().sum(-1, keepdim=True)) + torch.tensor([800.0, 600], dtype=torch.float64)
+    noisy_xy = distorted + 0.5 * torch.randn(distorted.shape, generator=g, dtype=torch.float64)
+    i, j = torch.triu_indices(N, N, 1)
+    p = torch.arange(P)
+    matches = Matches((i[:, None] * P + p).flatten(), (j[:, None] * P + p).flatten(), noisy_xy, torch.ones(N, dtype=torch.float64))
+    noise = torch.randn(N, 3, generator=g, dtype=torch.float64)
+    R0 = _so3_exp(torch.deg2rad(torch.tensor(2.0)) * torch.nn.functional.normalize(noise, dim=-1)) @ cams.R
+    R0[0] = cams.R[0]
+    t0 = cams.t + 0.3 * torch.randn(N, 3, generator=g, dtype=torch.float64)
+    t0[0] = cams.t[0]
+    calib0 = torch.cat([cams.calib * torch.tensor([1.05, 1, 1], dtype=torch.float64),
+                        torch.zeros(N, 1, dtype=torch.float64)], 1)
+    out, _, obs = refine(Cameras(R0, t0, calib0, cams.group), matches, "radial", rounds=3)
+    rot_err = torch.rad2deg(torch.arccos(((out.R.mT @ cams.R).diagonal(dim1=-2, dim2=-1).sum(-1) - 1).div(2).clamp(-1, 1)))
+    assert rot_err.max() < 0.05, rot_err
+    assert (out.calib[:, 0] / 1200 - 1).abs().max() < 0.01, out.calib[:, 0]
+    assert (out.calib[:, 3] - k_true).abs().max() < 0.01, out.calib[:, 3]
+    assert len(obs.point) > 0.95 * N * P
+
+
 def test_input_transform() -> None:
     """``input_transform`` maps a pixel of the original image to the same content in ``load_images``' input,
     through the aspect crop, the resize and the padding onto the canvas of a differently sized image."""
@@ -106,4 +133,5 @@ if __name__ == "__main__":
     test_verify()
     test_verify_chunks()
     test_refine()
+    test_refine_distortion()
     test_input_transform()

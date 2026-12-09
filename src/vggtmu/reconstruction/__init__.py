@@ -9,18 +9,18 @@
 
 import os
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 import numpy as np
 import torch
 
-from ..geometry import mat_to_quat
+from ..geometry import mat_to_quat, quat_to_mat
 from ..io import input_transform, load_images
 from .matching import Features, PairMode, match_pairs, pose_scores, retrieval_scores, select_pairs
 from .refinement import Cameras, Matches, refine
 
-__all__ = ["Reconstruction", "reconstruct"]
+__all__ = ["Reconstruction", "load_colmap", "reconstruct"]
 
 
 @dataclass
@@ -28,7 +28,8 @@ class Reconstruction:
     """``extrinsics`` (N, 3, 4) camera-from-world in metres and ``intrinsics`` (N, 3, 3) in pixels of the original
     images of ``sizes`` (N, 2) width and height; ``points`` (P, 3) with ``colors`` (P, 3) uint8, observed in
     ``observations`` (M, 2) [point, image] at pixels ``xy`` (M, 2); ``initial_extrinsics`` VGGT-μ's cameras; ``group``
-    (N,) the camera of each image. ``names`` are the image paths relative to their common folder."""
+    (N,) the camera of each image. ``names`` are the image paths relative to their common folder. ``distortion``
+    (G,) is the radial coefficient of each group, or None for pinhole cameras."""
 
     names: list[str]
     sizes: np.ndarray
@@ -40,16 +41,22 @@ class Reconstruction:
     observations: np.ndarray
     xy: np.ndarray
     initial_extrinsics: np.ndarray
+    distortion: np.ndarray | None = None
 
     def save(self, folder: str | Path) -> None:
-        """COLMAP text model (cameras.txt, images.txt, points3D.txt): SIMPLE_PINHOLE cameras, one per group."""
+        """COLMAP text model (cameras.txt, images.txt, points3D.txt): one camera per group, SIMPLE_PINHOLE, or
+        SIMPLE_RADIAL when ``distortion`` is set."""
         folder = Path(folder)
         folder.mkdir(parents=True, exist_ok=True)
         with open(folder / "cameras.txt", "w") as f:
             for g in np.unique(self.group):
                 i = int(np.flatnonzero(self.group == g)[0])
                 (w, h), K = self.sizes[i], self.intrinsics[i]
-                f.write(f"{g + 1} SIMPLE_PINHOLE {w} {h} {K[0, 0]:.6f} {K[0, 2]:.6f} {K[1, 2]:.6f}\n")
+                if self.distortion is None:
+                    f.write(f"{g + 1} SIMPLE_PINHOLE {w} {h} {K[0, 0]:.6f} {K[0, 2]:.6f} {K[1, 2]:.6f}\n")
+                else:
+                    f.write(f"{g + 1} SIMPLE_RADIAL {w} {h} {K[0, 0]:.6f} {K[0, 2]:.6f} {K[1, 2]:.6f} "
+                            f"{self.distortion[g]:.8f}\n")
         point, image = self.observations.T
         order = np.lexsort((np.arange(len(image)), image))  # observations by image: their 2D point index
         index = np.empty(len(order), dtype=np.int64)
@@ -66,6 +73,40 @@ class Reconstruction:
             for p, (X, c, obs) in enumerate(zip(self.points, self.colors, tracks)):
                 track = " ".join(f"{image[o] + 1} {index[o]}" for o in obs)
                 f.write(f"{p + 1} {X[0]:.6f} {X[1]:.6f} {X[2]:.6f} {c[0]} {c[1]} {c[2]} 0 {track}\n")
+
+
+def load_colmap(folder: str | Path, device: str = "cuda") -> tuple[Cameras, list[str], np.ndarray]:
+    """Cameras, image names and (width, height) sizes from a COLMAP text model (cameras.txt, images.txt):
+    SIMPLE_PINHOLE or SIMPLE_RADIAL cameras; images sharing a camera share a group, and a radial coefficient
+    becomes the fourth ``calib`` column (zero for pinhole cameras in a mixed model). Points are not read."""
+    folder = Path(folder)
+    cameras = {}
+    for line in (folder / "cameras.txt").read_text().splitlines():
+        if line and not line.startswith("#"):
+            f = line.split()
+            params = [float(v) for v in f[4:]]
+            if f[1] == "SIMPLE_PINHOLE":
+                params.append(0.0)
+            elif f[1] != "SIMPLE_RADIAL":
+                raise ValueError(f"unsupported camera model {f[1]!r} in {folder / 'cameras.txt'}")
+            cameras[int(f[0])] = (int(f[2]), int(f[3]), params)
+    lines = [line for line in (folder / "images.txt").read_text().splitlines() if line and not line.startswith("#")]
+    ids = sorted(cameras)
+    names, sizes, group, quats, trans = [], [], [], [], []
+    for line in lines[::2]:
+        f = line.split()
+        w, h, params = cameras[int(f[8])]
+        names.append(f[9])
+        sizes.append((w, h))
+        group.append(ids.index(int(f[8])))
+        quats.append([float(v) for v in f[1:5]])
+        trans.append([float(v) for v in f[5:8]])
+    calib = torch.tensor([cameras[i][2] for i in ids], dtype=torch.float64)
+    if (calib[:, 3] == 0).all():
+        calib = calib[:, :3]  # a pinhole model keeps the pinhole path, exactly as before
+    R = quat_to_mat(torch.tensor(quats)[:, [1, 2, 3, 0]]).double()
+    return (Cameras(R.to(device), torch.tensor(trans, dtype=torch.float64).to(device), calib.to(device),
+                    torch.tensor(group).to(device)), names, np.array(sizes))
 
 
 def initial_cameras(model, images: list, sizes: np.ndarray, shared_camera: bool) -> Cameras:
@@ -85,12 +126,14 @@ def initial_cameras(model, images: list, sizes: np.ndarray, shared_camera: bool)
 
 
 def reconstruct(model, paths: list, pairs: PairMode = "model", num_pairs: int = 20, num_keypoints: int = 4096,
-                shared_camera: bool = True, matcher=None, log=print) -> Reconstruction:
+                shared_camera: bool = True, matcher=None, distortion: bool = False, log=print) -> Reconstruction:
     """Reconstruct a set of images: VGGT-μ's cameras, LoMa matches between ``num_pairs`` partners of every image
     (``pairs``: the closest by VGGT-μ's cameras, by MegaLoc retrieval, or all pairs) and refinement by rounds of
     triangulation and bundle adjustment (:mod:`.refinement`). With ``shared_camera``, images of one size share a
     camera (focal length and principal point are refined), as for a video or a single camera; otherwise every image
-    has its own focal length. ``matcher``: a LoMa model (LoMa-B by default)."""
+    has its own focal length. With ``distortion``, a shared radial coefficient per camera group is refined as
+    well, starting at zero (the images are the original, distorted ones). ``matcher``: a LoMa model (LoMa-B by
+    default)."""
     from loma import LoMa, LoMaB
 
     tic = time.perf_counter()
@@ -113,13 +156,15 @@ def reconstruct(model, paths: list, pairs: PairMode = "model", num_pairs: int = 
     nodes1, nodes2 = match_pairs(matcher, feats, pair_index)
     lap(f"{len(pair_index)} pairs matched, {len(nodes1)} verified matches")
     matches = Matches(nodes1, nodes2, feats.xy.double(), feats.unit)
-    cams, X, obs = refine(cams, matches, "all" if shared_camera else "focal", log=log)
+    if distortion:
+        cams = replace(cams, calib=torch.cat([cams.calib, torch.zeros_like(cams.calib[:, :1])], 1))
+    cams, X, obs = refine(cams, matches, "radial" if distortion else "all" if shared_camera else "focal", log=log)
     lap("refined")
     E = torch.cat([cams.R, cams.t[..., None]], -1).cpu().numpy()
     calib = cams.calib[cams.group].cpu().numpy()
     K = np.zeros((len(E), 3, 3))
     K[:, 0, 0] = K[:, 1, 1] = calib[:, 0]
-    K[:, :2, 2], K[:, 2, 2] = calib[:, 1:], 1
+    K[:, :2, 2], K[:, 2, 2] = calib[:, 1:3], 1
     first = torch.zeros(len(X), dtype=torch.long, device=X.device).scatter_reduce(
         0, obs.point, torch.arange(len(obs.point), device=X.device), "amin", include_self=False)
     colors = feats.colors.flatten(0, 1)[obs.node[first]]
@@ -128,4 +173,5 @@ def reconstruct(model, paths: list, pairs: PairMode = "model", num_pairs: int = 
     return Reconstruction(
         names=[os.path.relpath(p, root) for p in paths], sizes=feats.sizes.cpu().numpy(), extrinsics=E, intrinsics=K,
         group=cams.group.cpu().numpy(), points=X.cpu().numpy(), colors=colors.cpu().numpy(),
-        observations=torch.stack([obs.point, obs.image], 1).cpu().numpy(), xy=obs.xy.cpu().numpy(), initial_extrinsics=initial)
+        observations=torch.stack([obs.point, obs.image], 1).cpu().numpy(), xy=obs.xy.cpu().numpy(), initial_extrinsics=initial,
+        distortion=None if not distortion else cams.calib[:, 3].cpu().numpy())
