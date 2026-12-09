@@ -92,7 +92,10 @@ def load_colmap(folder: str | Path, device: str = "cuda") -> tuple[Cameras, list
             else:
                 raise ValueError(f"unsupported camera model {f[1]!r} in {folder / 'cameras.txt'}")
             cameras[int(f[0])] = (int(f[2]), int(f[3]), params)
-    lines = [line for line in (folder / "images.txt").read_text().splitlines() if line and not line.startswith("#")]
+    # two lines per image, the second (its 2D points) possibly empty: empty lines are part of the format
+    lines = [line for line in (folder / "images.txt").read_text().splitlines() if not line.startswith("#")]
+    while lines and not lines[-1]:
+        lines.pop()
     ids = sorted(cameras)
     names, sizes, group, quats, trans = [], [], [], [], []
     for line in lines[::2]:
