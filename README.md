@@ -39,7 +39,7 @@ for image in load_images(video_frames):  # one at a time works too
 poses = vo.finish()  # (N, 4, 4) camera-to-world, in metres
 ```
 
-For a sparse reconstruction, `reconstruct` refines VGGT-μ's cameras with [LoMa](https://github.com/davnords/LoMa) matches by rounds of triangulation and bundle adjustment. This is the method of [Keystone](https://github.com/sithu31296/keystone) ([Aung et al., *Proper Refinement Matters More Than Accurate SfM Initialization*](https://arxiv.org/abs/2611.39121)), reimplemented in PyTorch so that every step runs on the GPU. Please cite Keystone if you use it (`pip install vggtmu[reconstruction]`):
+For a sparse reconstruction, `reconstruct` refines VGGT-μ's cameras with [LoMa](https://github.com/davnords/LoMa) matches by rounds of triangulation and bundle adjustment. This is the method of [Keystone](https://github.com/sithu31296/keystone) ([Aung et al., *Proper Refinement Matters More Than Accurate SfM Initialization*](https://arxiv.org/abs/2611.39121)), reimplemented in PyTorch so that every step runs on the GPU. Cite Keystone for use of the reconstruction implementation (`pip install vggtmu[reconstruction]`):
 ```python
 from vggtmu.reconstruction import reconstruct
 
@@ -72,9 +72,9 @@ uv sync
 ```
 
 ## Benchmarks
-Run from a clone of this repository; each command installs what its benchmark needs (`--extra eval`, `sfm` or `odometry`). Each benchmark reads its data from `data/` by default; download it yourself as described below. Results are written to `results/`.
+Run from a clone of this repository; each command installs what its benchmark needs (`--extra eval`, `sfm` or `odometry`). Each benchmark reads its data from `data/` by default; data download is described below. Results are written to `results/`.
 
-**Multi-view relative pose on RealEstate10K.** Download the test split from the [source](https://google.github.io/realestate10k/) and save the frames of each test sequence in order as `data/re10k_test/<sequence>/images/0000.png, 0001.png, ...` (640x360). Our annotations, [re10k_test.jgz](https://github.com/davnords/storage/releases/download/vggtmu-v1.0/re10k_test.jgz), download automatically.
+**Multi-view relative pose on RealEstate10K.** Download the test split from the [source](https://google.github.io/realestate10k/) and save the frames of each test sequence in order as `data/re10k_test/<sequence>/images/0000.png, 0001.png, ...` (640x360). The annotations, [re10k_test.jgz](https://github.com/davnords/storage/releases/download/vggtmu-v1.0/re10k_test.jgz), download automatically.
 ```bash
 uv run --extra eval eval.py relpose
 ```
@@ -136,9 +136,6 @@ The released model was trained the same way on a mix of 19 datasets, which this 
 ## Pretrained Weights
 The weights download when the model is created. Direct link: [vggtmu.pt](https://github.com/davnords/storage/releases/download/vggtmu-v1.0/vggtmu.pt).
 
-## Checklist
-- [ ] Publish a depth head.
-
 ## Documentation
 
 - [Agent guidance](./AGENTS.md)
@@ -159,7 +156,7 @@ The weights download when the model is created. Direct link: [vggtmu.pt](https:/
 }
 ```
 
-The reconstruction reimplements Keystone. If you use it, please also cite
+The reconstruction reimplements Keystone. For reconstruction use, cite also the following:
 ```bibtex
 @article{aung2026keystone,
   title   = {Keystone: Proper Refinement Matters More Than Accurate SfM Initialization},
