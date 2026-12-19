@@ -13,6 +13,7 @@ length (and principal point) between images.
 """
 
 import math
+import operator
 from dataclasses import dataclass, replace
 
 import torch
@@ -162,20 +163,35 @@ def verify(x1: torch.Tensor, x2: torch.Tensor, valid: torch.Tensor, threshold: t
            chunk: int = 8) -> torch.Tensor:
     """Inliers (B, M) of the epipolar geometry of B image pairs with matches x1, x2 (B, M, 2) in pixels, padded
     (``valid`` first in each row), by RANSAC with the eight-point method and two least-squares refits.
-    ``threshold`` (B,) in pixels. The pairs are verified ``chunk`` at a time from one seeded generator, so the
-    (pairs, RANSAC_ITERATIONS, matches) hypothesis tensors stay bounded on GPUs with little memory: with the
-    full batch in one call they took a single multi-gigabyte allocation and crashed a 16 GB card (issue #3)."""
+    ``threshold`` (B,) in pixels, ``seed`` the seed of the RANSAC sampling, ``chunk`` the pairs verified at a
+    time: the (pairs, RANSAC_ITERATIONS, matches) hypothesis tensors stay bounded by ``chunk``, so with the
+    full batch in one call they took a single multi-gigabyte allocation and crashed a 16 GB card (issue #3).
+    The samples are drawn in one call from one seeded generator, exactly as in an unchunked call, and sliced
+    per chunk: separate draws per chunk would not reproduce the unchunked draws on CUDA (its generator
+    partitions the stream by tensor shape), so the verified matches would depend on ``chunk``. The sample
+    tensor itself, (B, RANSAC_ITERATIONS, 8) indices, stays in memory (32 KiB per pair). Raises ``TypeError``
+    if ``chunk`` is not an integer and ``ValueError`` if it is below 1. An empty batch, or one with no
+    matches, returns all-False inliers of the shape of ``valid``."""
+    if isinstance(chunk, bool):
+        raise TypeError(f"chunk must be an integer, not {type(chunk).__name__}")
+    try:
+        chunk = operator.index(chunk)
+    except TypeError:
+        raise TypeError(f"chunk must be an integer, not {type(chunk).__name__}") from None
     if chunk < 1:
         raise ValueError(f"chunk must be at least 1, not {chunk}")
-    if not len(x1):
+    if not len(x1) or not x1.shape[1]:
         return torch.zeros_like(valid)
     gen = torch.Generator(x1.device).manual_seed(seed)
-    return torch.cat([_verify_batch(x1[i:i + chunk], x2[i:i + chunk], valid[i:i + chunk], threshold[i:i + chunk], gen)
+    sample = (torch.rand(len(x1), RANSAC_ITERATIONS, 8, generator=gen, device=x1.device)
+              * valid.sum(1)[:, None, None]).long()
+    return torch.cat([_verify_batch(x1[i:i + chunk], x2[i:i + chunk], valid[i:i + chunk], threshold[i:i + chunk],
+                                    sample[i:i + chunk])
                       for i in range(0, len(x1), chunk)])
 
 
 def _verify_batch(x1: torch.Tensor, x2: torch.Tensor, valid: torch.Tensor, threshold: torch.Tensor,
-                  gen: torch.Generator) -> torch.Tensor:
+                  sample: torch.Tensor) -> torch.Tensor:
     n = valid.sum(1)
     w = valid.float()[..., None]
     center = [(x * w).sum(1) / n[:, None].clamp_min(1) for x in (x1, x2)]
@@ -183,7 +199,6 @@ def _verify_batch(x1: torch.Tensor, x2: torch.Tensor, valid: torch.Tensor, thres
     y1, y2 = ((x - c[:, None]) / s[:, None, None].clamp_min(1e-9) for x, c, s in zip((x1, x2), center, spread))
     thr = (threshold / (0.5 * (spread[0] + spread[1])).clamp_min(1e-9)).square()[:, None]  # normalized units
 
-    sample = (torch.rand(len(x1), RANSAC_ITERATIONS, 8, generator=gen, device=x1.device) * n[:, None, None]).long()
     take = lambda y: torch.gather(y[:, None].expand(-1, RANSAC_ITERATIONS, -1, -1), 2, sample[..., None].expand(-1, -1, -1, 2))
     F = _eight_point(take(y1), take(y2), torch.ones_like(sample, dtype=torch.float))
     inliers = (_sampson(F, y1, y2) < thr[..., None]) & valid[:, None]
