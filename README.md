@@ -139,6 +139,13 @@ The weights download when the model is created. Direct link: [vggtmu.pt](https:/
 ## Checklist
 - [ ] Publish a depth head.
 
+## Documentation
+
+- [Agent guidance](./AGENTS.md)
+- [Changelog](./CHANGELOG.md)
+- [Documentation rules](./docs/DOCUMENTATION_RULES.md)
+- [License](./LICENSE)
+
 ## Citation
 ```bibtex
 @misc{dillen2026vggtmu,
